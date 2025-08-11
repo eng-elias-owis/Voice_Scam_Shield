@@ -4,7 +4,6 @@ pydub>=0.25.1
 imageio-ffmpeg>=0.4.9
 soundfile>=0.12.1
 openai-whisper>=20231117
-torch>=2.1.0
 python-dotenv>=1.0.1
 google-generativeai>=0.7.2
 altair>=5.3.0

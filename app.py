@@ -91,55 +91,72 @@ def _decode_wav_bytes_to_float32(audio_bytes: bytes) -> (np.ndarray, int):
     return x, sr
 
 
-def _process_new_mic_audio(audio: Dict[str, Any], engine: WhisperEngine, detector: ScamDetector, settings: Settings) -> None:
+def _realtime_transcription_and_scam_detection(engine: WhisperEngine, detector: ScamDetector, settings: Settings) -> None:
     """Processes a new audio chunk from the microphone recorder."""
     """On receiving a new audio dict from mic_recorder, split into chunks and update transcript/analysis."""
-    if not audio:
-        return
-    last_id = st.session_state.get("_mic_last_id", 0)
-    if audio.get("id", 0) <= last_id:
-        return
-    st.session_state["_mic_last_id"] = audio.get("id", 0)
+    if "is_recording" not in st.session_state:
+        st.session_state.is_recording = False
 
-    if not engine.is_ready():
-        return
+    if st.button("Start recording"):
+        st.session_state.is_recording = True
 
-    with st.spinner("Processing recorded audio..."):
-        x, sr = _decode_wav_bytes_to_float32(audio["bytes"])  # sr will be 16000
-        n = len(x)
-        if n == 0:
+    if st.button("Stop recording"):
+        st.session_state.is_recording = False
+
+    while st.session_state.is_recording:
+        audio = mic_recorder(
+            start_prompt="⏺️ Start recording",
+            stop_prompt="⏹️ Stop",
+            format="wav",
+            key="vss_mic",
+        )
+        if not audio:
+            return
+        last_id = st.session_state.get("_mic_last_id", 0)
+        if audio.get("id", 0) <= last_id:
+            return
+        st.session_state["_mic_last_id"] = audio.get("id", 0)
+
+        if not engine.is_ready():
             return
 
-        chunk_samples = int(max(1, settings.chunk_seconds) * sr)
+        with st.spinner("Processing recorded audio..."):
+            x, sr = _decode_wav_bytes_to_float32(audio["bytes"])  # sr will be 16000
+            n = len(x)
+            if n == 0:
+                return
 
-        # Amplitude envelope for visualization (0.1s steps)
-        step = max(1, int(0.1 * sr))
-        base_t = time.time()
-        for i in range(0, n, step):
-            seg = x[i : i + step]
-            if len(seg) == 0:
-                continue
-            amp = float(np.clip(np.abs(seg).mean() * 5.0, 0.0, 1.0))
-            st.session_state.stream_wave.append({"t": base_t + (i / sr), "amp": amp})
-        st.session_state.stream_wave = st.session_state.stream_wave[-300:]
+            chunk_samples = int(max(1, settings.chunk_seconds) * sr)
 
-        # Transcribe each chunk and update analysis incrementally
-        for s in range(0, n, chunk_samples):
-            e = min(n, s + chunk_samples)
-            chunk = x[s:e]
-            if len(chunk) < int(0.5 * sr):
-                # Skip too-short chunk to reduce overhead
-                continue
-            text = engine.transcribe_stream_chunk(chunk, sr)
-            if text:
-                st.session_state.stream_transcript = (st.session_state.stream_transcript + " " + text).strip()
-                analysis = detector.analyze_text(st.session_state.stream_transcript[-2000:])
-                st.session_state["_last_analysis"] = analysis
-                st.session_state.stream_scores.append({
-                    "t": time.time(),
-                    "score": float(analysis.risk_score),
-                    "level": analysis.risk_level,
-                })
+            # Amplitude envelope for visualization (0.1s steps)
+            step = max(1, int(0.1 * sr))
+            base_t = time.time()
+            for i in range(0, n, step):
+                seg = x[i : i + step]
+                if len(seg) == 0:
+                    continue
+                amp = float(np.clip(np.abs(seg).mean() * 5.0, 0.0, 1.0))
+                st.session_state.stream_wave.append({"t": base_t + (i / sr), "amp": amp})
+            st.session_state.stream_wave = st.session_state.stream_wave[-300:]
+
+            # Transcribe each chunk and update analysis incrementally
+            for s in range(0, n, chunk_samples):
+                e = min(n, s + chunk_samples)
+                chunk = x[s:e]
+                if len(chunk) < int(0.5 * sr):
+                    # Skip too-short chunk to reduce overhead
+                    continue
+                text = engine.transcribe_stream_chunk(chunk, sr)
+                if text:
+                    st.session_state.stream_transcript = (st.session_state.stream_transcript + " " + text).strip()
+                    analysis = detector.analyze_text(st.session_state.stream_transcript[-2000:])
+                    st.session_state["_last_analysis"] = analysis
+                    st.session_state.stream_scores.append({
+                        "t": time.time(),
+                        "score": float(analysis.risk_score),
+                        "level": analysis.risk_level,
+                    })
+        time.sleep(5)
 
 
 # ---------- Tabs ----------
@@ -154,16 +171,7 @@ with stream_tab:
         )
 
     # Record audio using mic_recorder. We request WAV for simpler decoding.
-    audio = mic_recorder(
-        start_prompt="⏺️ Start recording",
-        stop_prompt="⏹️ Stop",
-        format="wav",
-        key="vss_mic",
-    )
-
-    # When a new clip is received (after you press Stop), process it in CHUNK_SECONDS windows
-    if audio:
-        _process_new_mic_audio(audio, whisper_engine, scam_detector, settings)
+    _realtime_transcription_and_scam_detection(whisper_engine, scam_detector, settings)
 
     col1, col2 = st.columns([2, 1])
     with col1:
